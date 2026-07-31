@@ -1,0 +1,5 @@
+.queue-drawer {
+  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+}

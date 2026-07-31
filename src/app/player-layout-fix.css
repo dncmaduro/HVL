@@ -1,0 +1,16 @@
+@media (min-width: 640px) and (max-width: 899px) {
+  .player-grid { grid-template-columns: minmax(0, 1fr) 132px 136px !important; }
+  .now-playing { grid-column: 1 !important; grid-row: 1; }
+  .player-primary { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; grid-column: 2 !important; grid-row: 1; min-width: 132px; }
+  .volume { display: flex !important; grid-column: 3 !important; grid-row: 1; min-width: 136px; }
+  .progress-row { grid-column: 1 / span 2 !important; grid-row: 2; }
+  .player-tools { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; grid-column: 3 !important; grid-row: 2; justify-content: flex-end; }
+}
+@media (min-width: 900px) {
+  .player-grid { grid-template-columns: minmax(160px, 0.8fr) 132px minmax(220px, 1.2fr) 126px 136px !important; }
+  .now-playing { grid-column: 1 !important; }
+  .player-primary { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; grid-column: 2 !important; min-width: 132px; }
+  .progress-row { grid-column: 3 !important; }
+  .player-tools { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; grid-column: 4 !important; }
+  .volume { display: flex !important; grid-column: 5 !important; min-width: 136px; }
+}

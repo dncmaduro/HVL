@@ -1,0 +1,5 @@
+import { UserManager } from "@/components/admin/user-manager";
+import { requireAdmin } from "@/lib/auth/require-admin";
+import { createAdminClient } from "@/lib/supabase/admin";
+import type { Profile } from "@/types/database";
+export default async function UsersPage() { const { user } = await requireAdmin(); const admin = createAdminClient(); const [{ data: profiles }, { data: authData, error }] = await Promise.all([admin.from("profiles").select("*").order("created_at"), admin.auth.admin.listUsers({ perPage: 1000 })]); if (error) throw new Error("Không thể tải danh sách người dùng."); const emailById = new Map(authData.users.map((authUser) => [authUser.id, { email: authUser.email ?? "", last_sign_in_at: authUser.last_sign_in_at ?? null }])); const users = ((profiles ?? []) as Profile[]).map((profile) => ({ ...profile, ...(emailById.get(profile.id) ?? { email: "Không tìm thấy Auth user", last_sign_in_at: null }) })); return <UserManager initialUsers={users} currentUserId={user.id} />; }
