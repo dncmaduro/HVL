@@ -92,6 +92,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       audio.src = url;
       audio.load();
       await audio.play();
+      // A signed URL can be preloaded without being played, so only record a listen
+      // after the browser confirms that playback has actually started.
+      void fetch(`/api/tracks/${track.id}/listens`, { method: "POST", cache: "no-store", keepalive: true }).catch(() => {
+        // Playback must not be interrupted if statistics are temporarily unavailable.
+      });
       void prefetchFollowingTrack();
     } catch (error) {
       if (controller.signal.aborted || token !== tokenRef.current) return;
