@@ -12,6 +12,7 @@ type AudioControls = {
   seek: (time: number) => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
+  warmTracks: () => Promise<void>;
   teardown: () => void;
 };
 const AudioContext = createContext<AudioControls | null>(null);
@@ -22,6 +23,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const requestRef = useRef<AbortController | null>(null);
   const tokenRef = useRef(0);
+  const signedUrlsRef = useRef(new Map<string, { url: string; expiresAt: number }>());
   const storeRef = useRef(usePlayerStore.getState());
 
   useEffect(() => usePlayerStore.subscribe((state) => { storeRef.current = state; }), []);
@@ -34,6 +36,35 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const prefetchFollowingTrack = useCallback(async () => {
+    const state = storeRef.current;
+    let following: PublicTrack | undefined;
+    if (state.currentIndex < 0) following = state.queue[0];
+    else if (state.currentIndex + 1 < state.queue.length) following = state.queue[state.currentIndex + 1];
+    else if (state.repeatMode === "all") following = state.catalog[0];
+    if (!following || (signedUrlsRef.current.get(following.id)?.expiresAt ?? 0) > Date.now() + 60_000) return;
+    try {
+      const response = await fetch(`/api/tracks/${following.id}/play`, { cache: "no-store" });
+      const payload = await response.json() as { url?: string; expiresIn?: number };
+      if (!response.ok || !payload.url) return;
+      signedUrlsRef.current.set(following.id, { url: payload.url, expiresAt: Date.now() + ((payload.expiresIn ?? 20 * 60) * 1000) });
+    } catch {
+      // The normal playback request remains the fallback if preloading is interrupted in background.
+    }
+  }, []);
+
+  const warmTracks = useCallback(async () => {
+    try {
+      const response = await fetch("/api/tracks/preload", { cache: "no-store" });
+      const payload = await response.json() as { tracks?: Array<{ id: string; url: string; expiresIn: number }> };
+      if (!response.ok || !payload.tracks) return;
+      const expiresAt = Date.now() + 19 * 60 * 1000;
+      payload.tracks.forEach((track) => signedUrlsRef.current.set(track.id, { url: track.url, expiresAt: Math.min(expiresAt, Date.now() + track.expiresIn * 1000) }));
+    } catch {
+      // Playback still works by requesting a URL on demand.
+    }
+  }, []);
+
   const start = useCallback(async (track: PublicTrack, index: number) => {
     const token = ++tokenRef.current;
     requestRef.current?.abort();
@@ -44,22 +75,31 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     state.setLoading(true);
     updateMediaSession(track);
     try {
-      const response = await fetch(`/api/tracks/${track.id}/play`, { signal: controller.signal, cache: "no-store" });
-      const payload = await response.json() as { url?: string; error?: string };
-      if (!response.ok || !payload.url) throw new Error(payload.error ?? "Không lấy được đường dẫn phát.");
+      const cached = signedUrlsRef.current.get(track.id);
+      let url: string;
+      if (cached && cached.expiresAt > Date.now() + 30_000) {
+        url = cached.url;
+        signedUrlsRef.current.delete(track.id);
+      } else {
+        const response = await fetch(`/api/tracks/${track.id}/play`, { signal: controller.signal, cache: "no-store" });
+        const payload = await response.json() as { url?: string; error?: string };
+        if (!response.ok || !payload.url) throw new Error(payload.error ?? "Không lấy được đường dẫn phát.");
+        url = payload.url;
+      }
       if (token !== tokenRef.current) return;
       const audio = audioRef.current;
       if (!audio) throw new Error("Trình phát chưa sẵn sàng.");
-      audio.src = payload.url;
+      audio.src = url;
       audio.load();
       await audio.play();
+      void prefetchFollowingTrack();
     } catch (error) {
       if (controller.signal.aborted || token !== tokenRef.current) return;
       storeRef.current.setError(formatError(error instanceof Error ? error.message : ""));
     } finally {
       if (token === tokenRef.current) storeRef.current.setLoading(false);
     }
-  }, [updateMediaSession]);
+  }, [prefetchFollowingTrack, updateMediaSession]);
 
   const toggle = useCallback(async () => {
     const audio = audioRef.current;
@@ -130,7 +170,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     audio.muted = !audio.muted; storeRef.current.toggleMute();
   }, []);
   const teardown = useCallback(() => {
-    requestRef.current?.abort(); tokenRef.current += 1;
+    requestRef.current?.abort(); tokenRef.current += 1; signedUrlsRef.current.clear();
     const audio = audioRef.current;
     if (audio) { audio.pause(); audio.removeAttribute("src"); audio.load(); }
     storeRef.current.reset();
@@ -138,7 +178,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const audio = new Audio();
-    audio.preload = "metadata"; audio.setAttribute("playsinline", "");
+    audio.preload = "auto"; audio.setAttribute("playsinline", "");
     audio.volume = storeRef.current.volume;
     audioRef.current = audio;
     const onPlay = () => { storeRef.current.setPlaying(true); if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing"; };
@@ -175,7 +215,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     };
   }, [advanceAfterEnd, next, previous, seek, toggle]);
 
-  return <AudioContext.Provider value={{ start, toggle, next, previous, seek, setVolume, toggleMute, teardown }}>{children}</AudioContext.Provider>;
+  return <AudioContext.Provider value={{ start, toggle, next, previous, seek, setVolume, toggleMute, warmTracks, teardown }}>{children}</AudioContext.Provider>;
 }
 
 export function useAudioControls() {

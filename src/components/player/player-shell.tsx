@@ -51,6 +51,7 @@ export function PlayerShell({ tracks }: { tracks: PublicTrack[] }) {
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   useEffect(() => { setCatalog(tracks); }, [setCatalog, tracks]);
+  useEffect(() => { void controls.warmTracks(); }, [controls, tracks]);
   const album = tracks[0]?.album ?? "Thư viện của bạn";
   const artist = tracks[0]?.artist ?? "HVL Player";
   const displayTrack = currentTrack ?? queue[0] ?? tracks[0] ?? null;
