@@ -24,6 +24,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const requestRef = useRef<AbortController | null>(null);
   const tokenRef = useRef(0);
   const signedUrlsRef = useRef(new Map<string, { url: string; expiresAt: number }>());
+  const prefetchingTrackIdsRef = useRef(new Set<string>());
   const storeRef = useRef(usePlayerStore.getState());
 
   useEffect(() => usePlayerStore.subscribe((state) => { storeRef.current = state; }), []);
@@ -36,21 +37,32 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const prefetchFollowingTrack = useCallback(async () => {
+  const prefetchUpcomingTracks = useCallback(async () => {
     const state = storeRef.current;
-    let following: PublicTrack | undefined;
-    if (state.currentIndex < 0) following = state.queue[0];
-    else if (state.currentIndex + 1 < state.queue.length) following = state.queue[state.currentIndex + 1];
-    else if (state.repeatMode === "all") following = state.catalog[0];
-    if (!following || (signedUrlsRef.current.get(following.id)?.expiresAt ?? 0) > Date.now() + 60_000) return;
-    try {
-      const response = await fetch(`/api/tracks/${following.id}/play`, { cache: "no-store" });
-      const payload = await response.json() as { url?: string; expiresIn?: number };
-      if (!response.ok || !payload.url) return;
-      signedUrlsRef.current.set(following.id, { url: payload.url, expiresAt: Date.now() + ((payload.expiresIn ?? 20 * 60) * 1000) });
-    } catch {
-      // The normal playback request remains the fallback if preloading is interrupted in background.
-    }
+    const upcoming = state.queue.filter((_, index) => index !== state.currentIndex);
+
+    const now = Date.now();
+    const seenTrackIds = new Set<string>();
+    const tracksToFetch = upcoming.filter((track) => {
+      if (seenTrackIds.has(track.id)) return false;
+      seenTrackIds.add(track.id);
+      const cached = signedUrlsRef.current.get(track.id);
+      return (!cached || cached.expiresAt <= now + 60_000) && !prefetchingTrackIdsRef.current.has(track.id);
+    });
+
+    await Promise.all(tracksToFetch.map(async (track) => {
+      prefetchingTrackIdsRef.current.add(track.id);
+      try {
+        const response = await fetch(`/api/tracks/${track.id}/play`, { cache: "no-store" });
+        const payload = await response.json() as { url?: string; expiresIn?: number };
+        if (!response.ok || !payload.url) return;
+        signedUrlsRef.current.set(track.id, { url: payload.url, expiresAt: Date.now() + ((payload.expiresIn ?? 20 * 60) * 1000) });
+      } catch {
+        // The normal playback request remains the fallback if preloading is interrupted in background.
+      } finally {
+        prefetchingTrackIdsRef.current.delete(track.id);
+      }
+    }));
   }, []);
 
   const warmTracks = useCallback(async () => {
@@ -58,12 +70,19 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       const response = await fetch("/api/tracks/preload", { cache: "no-store" });
       const payload = await response.json() as { tracks?: Array<{ id: string; url: string; expiresIn: number }> };
       if (!response.ok || !payload.tracks) return;
-      const expiresAt = Date.now() + 19 * 60 * 1000;
-      payload.tracks.forEach((track) => signedUrlsRef.current.set(track.id, { url: track.url, expiresAt: Math.min(expiresAt, Date.now() + track.expiresIn * 1000) }));
+      const now = Date.now();
+      payload.tracks.forEach((track) => signedUrlsRef.current.set(track.id, { url: track.url, expiresAt: now + track.expiresIn * 1000 }));
     } catch {
       // Playback still works by requesting a URL on demand.
     }
   }, []);
+
+  useEffect(() => usePlayerStore.subscribe((state, previousState) => {
+    storeRef.current = state;
+    if (state.queue !== previousState.queue || state.currentIndex !== previousState.currentIndex || state.repeatMode !== previousState.repeatMode) {
+      void prefetchUpcomingTracks();
+    }
+  }), [prefetchUpcomingTracks]);
 
   const start = useCallback(async (track: PublicTrack, index: number) => {
     const token = ++tokenRef.current;
@@ -97,14 +116,14 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       void fetch(`/api/tracks/${track.id}/listens`, { method: "POST", cache: "no-store", keepalive: true }).catch(() => {
         // Playback must not be interrupted if statistics are temporarily unavailable.
       });
-      void prefetchFollowingTrack();
+      void prefetchUpcomingTracks();
     } catch (error) {
       if (controller.signal.aborted || token !== tokenRef.current) return;
       storeRef.current.setError(formatError(error instanceof Error ? error.message : ""));
     } finally {
       if (token === tokenRef.current) storeRef.current.setLoading(false);
     }
-  }, [prefetchFollowingTrack, updateMediaSession]);
+  }, [prefetchUpcomingTracks, updateMediaSession]);
 
   const toggle = useCallback(async () => {
     const audio = audioRef.current;
@@ -175,7 +194,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     audio.muted = !audio.muted; storeRef.current.toggleMute();
   }, []);
   const teardown = useCallback(() => {
-    requestRef.current?.abort(); tokenRef.current += 1; signedUrlsRef.current.clear();
+    requestRef.current?.abort(); tokenRef.current += 1; signedUrlsRef.current.clear(); prefetchingTrackIdsRef.current.clear();
     const audio = audioRef.current;
     if (audio) { audio.pause(); audio.removeAttribute("src"); audio.load(); }
     storeRef.current.reset();
